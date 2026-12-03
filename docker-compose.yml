@@ -1,15 +1,5 @@
-# Tuwunel Matrix Homeserver — Caddy Docker Proxy setup
-# Docs: https://matrix-construct.github.io/tuwunel/deploying/docker.html
-#
-# SETUP:
-#   1. cp .env.example .env  and fill in the values
-#   2. docker network create caddy
-#   3. docker compose up -d
-
 services:
     caddy:
-        # caddy-docker-proxy: configures Caddy from container labels
-        # https://github.com/lucaslorentz/caddy-docker-proxy
         image: lucaslorentz/caddy-docker-proxy:2.13.1-alpine
         restart: unless-stopped
         ports:
@@ -19,16 +9,12 @@ services:
             - CADDY_INGRESS_NETWORKS=caddy
         networks:
             - caddy
-        # Allows Caddy to reach services on host networking (livekit)
         extra_hosts:
             - "host.docker.internal:host-gateway"
         volumes:
             - /var/run/docker.sock:/var/run/docker.sock
             - caddy_data:/data
         labels:
-            # Serve .well-known endpoints for Matrix federation from the root domain.
-            # This lets your Matrix IDs look like @user:example.com even though
-            # the homeserver runs on matrix.example.com.
             caddy: ${SERVER_NAME}
             caddy.@matrix.path: /.well-known/matrix/*
             caddy.header: "@matrix"
@@ -41,10 +27,6 @@ services:
             caddy.1_respond: >-
                 /.well-known/matrix/client
                 {"m.homeserver":{"base_url":"https://${MATRIX_SUBDOMAIN}"}}
-            # MatrixRTC: LiveKit runs on host networking, so its route lives here rather than
-            # on its own container. Clients get tokens from Tuwunel, not from this subdomain.
-            caddy_1: ${RTC_SUBDOMAIN}
-            caddy_1.reverse_proxy: host.docker.internal:7880
 
     homeserver:
         image: ghcr.io/matrix-construct/tuwunel:v2.1.0
@@ -52,28 +34,25 @@ services:
         volumes:
             - db:/var/lib/tuwunel
             - backups:/var/lib/tuwunel-backups
-            - ./tuwunel.toml:/etc/tuwunel.toml:ro
         environment:
-            # HEALTHCHECK runs `tuwunel --health-check` as a separate invocation that
-            # can't see `command:` args, so config must come via env instead.
-            TUWUNEL_CONFIG: /etc/tuwunel.toml
             TUWUNEL_SERVER_NAME: ${SERVER_NAME}
-            TUWUNEL_REGISTRATION_TOKEN: ${REGISTRATION_TOKEN}
-            TUWUNEL_TURN_URIS: '["turns:${SERVER_NAME}?transport=tcp","turn:${SERVER_NAME}?transport=udp","turn:${SERVER_NAME}?transport=tcp"]'
-            TUWUNEL_TURN_SECRET: ${TURN_SECRET}
-            # MatrixRTC native mode (MSC4195): Tuwunel issues LiveKit tokens itself, no
-            # lk-jwt-service. Clients read call transports from Tuwunel's rtc/transports
-            # endpoint, not the Caddy .well-known, so they're configured here. Tuwunel
-            # advertises its own m.livekit transport (Element Call 0.29+); the extra
-            # `livekit` entry is for Element Call 0.28.x, which Element X 26.11 embeds.
-            # Element Call <= 0.28.0 and Element X < 26.11 can't call at all.
+            TUWUNEL_DATABASE_PATH: /var/lib/tuwunel
+            TUWUNEL_DATABASE__BACKUP__PATH: /var/lib/tuwunel-backups
+            TUWUNEL_HTTP__LISTEN__ADDRESS: '["0.0.0.0"]'
+            TUWUNEL_HTTP__LISTEN__PORT: 6167
+            TUWUNEL_HTTP__MAX_REQUEST_SIZE: 20000000
+            TUWUNEL_HTTP__IP_SOURCE: rightmost_x_forwarded_for
+            TUWUNEL_REGISTRATION__ENABLE: "true"
+            TUWUNEL_REGISTRATION__TOKEN: ${REGISTRATION_TOKEN}
+            TUWUNEL_REGISTRATION__DISPLAYNAME_SUFFIX: '""'
+            TUWUNEL_TURN__URIS: '["turns:${SERVER_NAME}?transport=tcp","turn:${SERVER_NAME}?transport=udp","turn:${SERVER_NAME}?transport=tcp"]'
+            TUWUNEL_TURN__SECRET: ${TURN_SECRET}
             TUWUNEL_WELL_KNOWN__CLIENT: https://${MATRIX_SUBDOMAIN}
+            # Element Call 0.28.1/0.28.2 (embedded in Element X 26.11) ignore Tuwunel's own m.livekit transport.
             TUWUNEL_WELL_KNOWN__RTC_TRANSPORTS: '[{type="livekit",url="wss://${RTC_SUBDOMAIN}"}]'
             TUWUNEL_LIVEKIT__URL: wss://${RTC_SUBDOMAIN}
             TUWUNEL_LIVEKIT__API_KEY: ${LIVEKIT_KEY}
             TUWUNEL_LIVEKIT__API_SECRET: ${LIVEKIT_SECRET}
-            # Logging (uncomment to adjust verbosity)
-            #TUWUNEL_LOG: warn,state_res=warn
         networks:
             - caddy
         labels:
@@ -85,14 +64,14 @@ services:
         restart: unless-stopped
         network_mode: host
         # Replaces the image's default command, so its --log-file and --external-ip are repeated here.
-        # External IP is fixed: the public IP is bound directly to eth0 (same as livekit.yaml's node_ip).
         command:
             - --log-file=stdout
-            - --external-ip=72.61.0.158
+            - --external-ip=${PUBLIC_IP}
+            - --use-auth-secret
             - --static-auth-secret=${TURN_SECRET}
             - --realm=${SERVER_NAME}
-        volumes:
-            - ./coturn.conf:/etc/coturn/turnserver.conf:ro
+            - --min-port=50201
+            - --max-port=65535
 
     www:
         image: nginx:1.31.10-alpine
@@ -106,15 +85,29 @@ services:
             caddy.reverse_proxy: "{{upstreams 80}}"
 
     matrix-rtc-livekit:
-        # LiveKit: WebRTC SFU for group calls (Element Call)
         image: livekit/livekit-server:v1.13.11
         restart: unless-stopped
-        command: --config /etc/livekit.yaml
         network_mode: host
         environment:
-            - "LIVEKIT_KEYS=${LIVEKIT_KEY}: ${LIVEKIT_SECRET}"
-        volumes:
-            - ./livekit.yaml:/etc/livekit.yaml:ro
+            LIVEKIT_KEYS: "${LIVEKIT_KEY}: ${LIVEKIT_SECRET}"
+            LIVEKIT_CONFIG: |
+                port: 7880
+                bind_addresses: [""]
+                rtc:
+                  tcp_port: 7881
+                  port_range_start: 50100
+                  port_range_end: 50200
+                  # use_external_ip with host networking also advertises unreachable docker bridge / tailscale ICE candidates.
+                  use_external_ip: false
+                  node_ip: ${PUBLIC_IP}
+                  enable_loopback_candidate: false
+                webhook:
+                  api_key: ${LIVEKIT_KEY}
+                  urls:
+                    - https://${MATRIX_SUBDOMAIN}/_tuwunel/livekit/webhook
+        labels:
+            caddy: ${RTC_SUBDOMAIN}
+            caddy.reverse_proxy: host.docker.internal:7880
 
 volumes:
     db:

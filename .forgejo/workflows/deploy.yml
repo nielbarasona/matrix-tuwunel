@@ -35,7 +35,7 @@ jobs:
           echo "RESTART=$restart" >> "$GITHUB_ENV"
 
       - name: Pull and restart
-        run: ssh $SSH_OPTS "$TARGET" "cd $STACK && docker compose pull && docker compose up -d"
+        run: ssh $SSH_OPTS "$TARGET" "cd $STACK && docker compose pull && docker compose up -d --remove-orphans"
 
       # up -d doesn't restart a service when only its mounted config file changed
       - name: Restart services with changed config
@@ -57,4 +57,4 @@ jobs:
           curl -fsS -o /dev/null -w "matrix %{http_code}\n" https://matrix.baraso.app/_matrix/client/versions
           curl -fsS -o /dev/null -w "well-known %{http_code}\n" https://baraso.app/.well-known/matrix/client
           curl -fsS -o /dev/null -w "join %{http_code}\n" https://join.baraso.app/
-          curl -fsS -o /dev/null -w "livekit-jwt %{http_code}\n" https://matrix-rtc.baraso.app/healthz
+          curl -fsS -o /dev/null -w "livekit %{http_code}\n" https://matrix-rtc.baraso.app/

@@ -14,3 +14,12 @@ rtc:
   enable_loopback_candidate: false
 
 # keys come from .env via LIVEKIT_KEYS in docker-compose.yml
+
+# Tells Tuwunel (native MatrixRTC mode) when callers join/leave, so people who leave or are
+# banned from a room get kicked from its call. LiveKit can't read this from the environment,
+# so the key is inlined: it's LIVEKIT_KEY from .env, an identifier (it's the `iss` of every
+# client token), not the secret. Must match LIVEKIT_KEY if that's ever rotated.
+webhook:
+  api_key: f46e770b018cdc1d8d95
+  urls:
+    - https://matrix.baraso.app/_tuwunel/livekit/webhook

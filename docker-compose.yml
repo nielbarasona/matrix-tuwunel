@@ -40,7 +40,11 @@ services:
                 /.well-known/matrix/server {"m.server":"${MATRIX_SUBDOMAIN}:443"}
             caddy.1_respond: >-
                 /.well-known/matrix/client
-                {"m.homeserver":{"base_url":"https://${MATRIX_SUBDOMAIN}"},"org.matrix.msc4143.rtc_foci":[{"type":"livekit","livekit_service_url":"https://${RTC_SUBDOMAIN}"}]}
+                {"m.homeserver":{"base_url":"https://${MATRIX_SUBDOMAIN}"}}
+            # MatrixRTC: LiveKit runs on host networking, so its route lives here rather than
+            # on its own container. Clients get tokens from Tuwunel, not from this subdomain.
+            caddy_1: ${RTC_SUBDOMAIN}
+            caddy_1.reverse_proxy: host.docker.internal:7880
 
     homeserver:
         image: ghcr.io/matrix-construct/tuwunel:v2.1.0
@@ -57,6 +61,17 @@ services:
             TUWUNEL_REGISTRATION_TOKEN: ${REGISTRATION_TOKEN}
             TUWUNEL_TURN_URIS: '["turns:${SERVER_NAME}?transport=tcp","turn:${SERVER_NAME}?transport=udp","turn:${SERVER_NAME}?transport=tcp"]'
             TUWUNEL_TURN_SECRET: ${TURN_SECRET}
+            # MatrixRTC native mode (MSC4195): Tuwunel issues LiveKit tokens itself, no
+            # lk-jwt-service. Clients read call transports from Tuwunel's rtc/transports
+            # endpoint, not the Caddy .well-known, so they're configured here. Tuwunel
+            # advertises its own m.livekit transport (Element Call 0.29+); the extra
+            # `livekit` entry is for Element Call 0.28.x, which Element X 26.11 embeds.
+            # Element Call <= 0.28.0 and Element X < 26.11 can't call at all.
+            TUWUNEL_WELL_KNOWN__CLIENT: https://${MATRIX_SUBDOMAIN}
+            TUWUNEL_WELL_KNOWN__RTC_TRANSPORTS: '[{type="livekit",url="wss://${RTC_SUBDOMAIN}"}]'
+            TUWUNEL_LIVEKIT__URL: wss://${RTC_SUBDOMAIN}
+            TUWUNEL_LIVEKIT__API_KEY: ${LIVEKIT_KEY}
+            TUWUNEL_LIVEKIT__API_SECRET: ${LIVEKIT_SECRET}
             # Logging (uncomment to adjust verbosity)
             #TUWUNEL_LOG: warn,state_res=warn
         networks:
@@ -78,24 +93,6 @@ services:
             - --realm=${SERVER_NAME}
         volumes:
             - ./coturn.conf:/etc/coturn/turnserver.conf:ro
-
-    matrix-rtc-jwt:
-        # lk-jwt-service: issues LiveKit tokens for Element Call
-        image: ghcr.io/element-hq/lk-jwt-service:0.10.0
-        restart: unless-stopped
-        environment:
-            - LIVEKIT_JWT_BIND=:8081
-            - LIVEKIT_URL=wss://${RTC_SUBDOMAIN}
-            - LIVEKIT_KEY=${LIVEKIT_KEY}
-            - LIVEKIT_SECRET=${LIVEKIT_SECRET}
-            - LIVEKIT_FULL_ACCESS_HOMESERVERS=${SERVER_NAME}
-        networks:
-            - caddy
-        labels:
-            caddy: ${RTC_SUBDOMAIN}
-            caddy.@jwt.path: /sfu/get* /healthz*
-            caddy.route.0_reverse_proxy: "@jwt {{upstreams 8081}}"
-            caddy.route.1_reverse_proxy: host.docker.internal:7880
 
     www:
         image: nginx:1.31.10-alpine

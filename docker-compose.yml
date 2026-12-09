@@ -74,7 +74,7 @@ services:
             - --max-port=65535
 
     www:
-        image: nginx:1.31.10-alpine
+        image: nginx:1.31.11-alpine
         restart: unless-stopped
         volumes:
             - ./www:/usr/share/nginx/html:ro

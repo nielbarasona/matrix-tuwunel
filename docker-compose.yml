@@ -29,7 +29,7 @@ services:
                 {"m.homeserver":{"base_url":"https://${MATRIX_SUBDOMAIN}"}}
 
     homeserver:
-        image: ghcr.io/matrix-construct/tuwunel:v2.1.0
+        image: ghcr.io/matrix-construct/tuwunel:v2.1.1
         restart: unless-stopped
         volumes:
             - db:/var/lib/tuwunel
